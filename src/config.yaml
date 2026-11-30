@@ -11,6 +11,7 @@ standard:
   add_tmp_json: false
   saveFiles: true
   updateWebsite: true
+  model_provider: "google"
 
 test:
   test_mode: true
@@ -28,14 +29,15 @@ test:
 
 custom:
   test_mode: false
-  BUTIKKER: #['rema-1000', 'bunnpris']
+  BUTIKKER:  #['meny']
   JSON_OUTPUT_FOLDER: "temp_output/results_JSON"
   download_kundeaviser: false
-  skip_parsing: true
-  batchsize: 17 #Hvis satt til None brukes automatisk algoritme, så kan være lettere hvis usikker på hva som er bra
+  skip_parsing: false
+  batchsize: 2 #Hvis satt til None brukes automatisk algoritme, så kan være lettere hvis usikker på hva som er bra
   prev_failed_batches:  #Liste med failed batches som skal reprosseseres (Ikke idx, men batch_nr (altså hvis 1. batch feilet, så skriv 1 og ikke 0 i listen))
   append_SQL: false #Whether to append new entries to existing SQL table or replace them
-  add_website_JSON: true
+  add_website_JSON: false
   add_tmp_json: false
   saveFiles: true
   updateWebsite: true
+  model_provider: "openai"

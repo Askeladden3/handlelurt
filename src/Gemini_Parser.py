@@ -11,14 +11,22 @@ from google import genai
 from google.genai import errors
 from PIL import Image
 from pydantic_models import FlyerBatch
+from flyer_analysis import google_analysis, openAI_analysis
 
 
-def Gemini_parser(BUTIKKER, AI_models, JSON_OUTPUT_FOLDER, add_website_json=False, add_tmp_json=False, batchsize=None, prev_failed_batches=None):
+def Gemini_parser(BUTIKKER, AI_models, params):
     '''Sends API calls to extract food items from grocery flyers'''
 
     all_deals = ['standard_deal', 'percentage_deal', 'bogo_deal']
 
-    API_KEY = os.environ["GEMINI_API_KEY"]
+
+    if params["model_provider"] == "google":
+        API_KEY = os.environ["GEMINI_API_KEY"]
+    else:
+        API_KEY = "key"
+    JSON_OUTPUT_FOLDER = params['JSON_OUTPUT_FOLDER']
+    add_website_json, add_tmp_json, = params['add_website_JSON'], params['add_tmp_json']
+    batchsize, prev_failed_batches = params['batchsize'], params['prev_failed_batches']
 
 
     max_retries = 3
@@ -39,9 +47,7 @@ def Gemini_parser(BUTIKKER, AI_models, JSON_OUTPUT_FOLDER, add_website_json=Fals
         pass
 
     with open('prompts.txt', 'r', encoding='utf-8') as f:
-        prompts = f.read()
-        prompts = prompts.split('/'*5)
-        prompt = prompts[1]
+        prompt = f.read()
     
     def save_to_json(data : pd.DataFrame, filename):
         """Saves a list of data to a JSON file"""
@@ -52,84 +58,86 @@ def Gemini_parser(BUTIKKER, AI_models, JSON_OUTPUT_FOLDER, add_website_json=Fals
             print(f"Error writing to output file '{filename}': {e}")
 
     def analyze_flyer_batch(flyer_batch, model, batchidx = None, n_batches=None):
-
-        with genai.Client(api_key = API_KEY) as client:
-            batch_image_list = list()
-            batch_n = batchidx+1
-        
-            # Går igjennom hver flyer-objekt i listen og legger til bildedata
-            for flyer_page in flyer_batch:
-                try:
-                    #"Image index" refererer egentlig til sidetall i kundeavisen, men denne formuleringen er bedre for LLM-forståelse
-                    batch_image_list.append(f"Image index {flyer_page.page_number}, Store {flyer_page.store}:")
-                    batch_image_list.append(Image.open(flyer_page.img_path))
-                except IOError as e:
-                    print(f"Skipping file due to error: {flyer_page.img_path} - {e}")
-                    continue
-
-            if not batch_image_list:
-                print("No valid images to process.")
-                return None
-
-
-            errorFlag = False
-            attempt = 0
-            while attempt < (max_retries):
-
-                model.n_calls += 1
-
-                try:
-                    response = client.models.generate_content(
-                    model=model.id,
-                    contents=[prompt,batch_image_list],
-                    config={'response_mime_type':"application/json",
-                            "response_schema": FlyerBatch.model_json_schema()}
-                    )
-                    
-                    #LLM formaterer alle deals inn i en key "flyers", så må hente faktisk respons fra den keyen her
-                    batch_deal_df = pd.DataFrame(json.loads(response.text)['flyers'])
-                    if not batch_deal_df.empty:
-                        batch_deal_df = batch_deal_df.rename(columns={"image_index":"page_number"})
-                        try:
-                            batch_deal_df.loc[batch_deal_df['category'] == 'eggs', 'unit'] = 'stk'
-                        except:
-                            pass
-                    print(f'\nDeals successfully extracted from batch nr. {batch_n} ({flyer_batch[0].store} | {flyer_batch[-1].store})')
-                    return batch_deal_df
-
-                except errors.APIError as e:
-                        if e.code == 429:   
-                            model.is_exhausted = True
-                            print(f"Error 429 recieved. Now stopping the use of {model.name}.")
-                            return None
-                        elif e.code == 503:
-                            print("Error for high demand recieved. WIll now wait 25 extra seconds between each try.")
-                            model.in_high_demand = True
-                            attempt += 1
-                        else: 
-                            print(f"  API request failed (attempt {attempt + 1}/{max_retries}): {e}")
-                            attempt += 1
-                except Exception as e:
-                    print(f"  API request failed (attempt {attempt + 1}/{max_retries}): {e}")
-                    attempt += 1
-
-                if attempt < max_retries - 1:
-                    if model.in_high_demand:
-                        time.sleep(25)
-                    time.sleep(5)
-                else:
-                    print(f"  Final API request failed. Response: {response.text if 'response' in locals() else 'No response'}")
-                    errorFlag = True
-                
-                    attempt += 1
-                if errorFlag:
-                    print(f'\n\n Batch nr {batch_n} of {n_batches} has not been processed. Moving on to next batch.\n\n')
-                    failed_batches[(batchidx, n_batches)] = flyer_batch
+                batch_image_list = list()
+                batch_n = batchidx+1
+            
+                # Går igjennom hver flyer-objekt i listen og legger til bildedata
+                for flyer_page in flyer_batch:
+                    try:
+                        #"Image index" refererer egentlig til sidetall i kundeavisen, men denne formuleringen er bedre for LLM-forståelse
+                        batch_image_list.append(f"Image index {flyer_page.page_number}, Store {flyer_page.store}:")
+                        batch_image_list.append(Image.open(flyer_page.img_path))
+                    except IOError as e:
+                        print(f"Skipping file due to error: {flyer_page.img_path} - {e}")
+                        continue
+    
+                if not batch_image_list:
+                    print("No valid images to process.")
                     return None
-                
+    
+    
+                errorFlag = False
+                attempt = 0
+                while attempt < (max_retries):
+    
+                    model.n_calls += 1
+    
+                    try:
+                        
+                        contents = [prompt,batch_image_list]
 
+                        if params["model_provider"] == "google":
+                            response = google_analysis(API_KEY, model, contents, FlyerBatch)
+                        else:
+                            response = openAI_analysis(API_KEY, model, contents, FlyerBatch)
 
-            return None
+                        print(json.loads(response)['deals'])
+
+                        #LLM formaterer alle deals inn i en key "flyers", så må hente faktisk respons fra den keyen her
+                        batch_deal_df = pd.DataFrame(json.loads(response)['deals'])
+                        if not batch_deal_df.empty:
+                            batch_deal_df = batch_deal_df.rename(columns={"image_index":"page_number"})
+                            try:
+                                batch_deal_df.loc[batch_deal_df['category'] == 'eggs', 'unit'] = 'stk'
+                            except:
+                                pass
+                        print(f'\nDeals successfully extracted from batch nr. {batch_n} ({flyer_batch[0].store} | {flyer_batch[-1].store})')
+                        return batch_deal_df
+    
+                    except errors.APIError as e:
+                            if e.code == 429:   
+                                model.is_exhausted = True
+                                print(f"Error 429 recieved. Now stopping the use of {model.name}.")
+                                return None
+                            elif e.code == 503:
+                                print("Error for high demand recieved. WIll now wait 25 extra seconds between each try.")
+                                model.in_high_demand = True
+                                attempt += 1
+                            else: 
+                                print(f"  API request failed (attempt {attempt + 1}/{max_retries}): {e}")
+                                attempt += 1
+                    except Exception as e:
+                        print(f"  API request failed (attempt {attempt + 1}/{max_retries}): {e}")
+                        attempt += 1
+    
+                    if attempt < max_retries - 1:
+                        if model.in_high_demand:
+                            time.sleep(25)
+                        time.sleep(5)
+                    else:
+                        print(f"  Final API request failed. Response: {response.text if 'response' in locals() else 'No response'}")
+                        errorFlag = True
+                    
+                        attempt += 1
+                    if errorFlag:
+                        print(f'\n\n Batch nr {batch_n} of {n_batches} has not been processed. Moving on to next batch.\n\n')
+                        failed_batches[(batchidx, n_batches)] = flyer_batch
+                        return None
+                    
+    
+    
+                return None
+            
 
     def process_all_flyers(batchsize=batchsize):
         """

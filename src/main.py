@@ -47,7 +47,7 @@ def main(params):
     
 
     if not params['skip_parsing']:
-        Gemini_parser(BUTIKKER, AI_models, params['JSON_OUTPUT_FOLDER'], params['add_website_JSON'], params['add_tmp_json'], params['batchsize'], params['prev_failed_batches'])
+        Gemini_parser(BUTIKKER, AI_models, params)
     nedlastede_butikker = JSONtoPostgres(params)
     create_frontend_files(uke, Alle_butikker, nedlastede_butikker)
 
