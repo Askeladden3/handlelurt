@@ -1,6 +1,6 @@
 from google import genai
 from openai import OpenAI
-import base64, io
+import base64, io, os
 from PIL import Image
 
 def google_analysis(API_KEY, model, contents, pydantic_model):
@@ -35,9 +35,15 @@ def gemini_contents_to_messages(contents) -> list[dict]:
     return [{"role": "user", "content": parts}]
 
 
-def openAI_analysis(API_KEY, model, contents, pydantic_model, base_url="http://100.98.148.94:8080/v1"):
+def openAI_analysis(API_KEY, model, contents, pydantic_model, base_url=None):
+    # Endpoint and key come from the environment (CI secrets LLM_BASE_URL /
+    # LLM_API_KEY), e.g. LLM_BASE_URL=http://llm.lan.fuhr.no:8080/v1
+    base_url = base_url or os.environ.get("LLM_BASE_URL")
+    if not base_url:
+        raise RuntimeError("LLM_BASE_URL is not set (e.g. http://llm.lan.fuhr.no:8080/v1)")
+    api_key = os.environ.get("LLM_API_KEY") or API_KEY or "none"
     messages=gemini_contents_to_messages(contents)
-    with OpenAI(base_url=base_url, api_key=API_KEY or "none") as client:
+    with OpenAI(base_url=base_url, api_key=api_key) as client:
         response = client.chat.completions.create(
             model=model.id,
             messages=messages,

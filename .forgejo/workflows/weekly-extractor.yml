@@ -1,0 +1,164 @@
+name: Weekly Grocery Extraction
+
+on:
+  schedule:
+    # Forgejo interprets cron as UTC unless `timezone` is set. With it, this
+    # is 06:00 Oslo time all year (05:00 UTC in winter, 04:00 UTC in summer).
+    - cron: '0 6 * * 1'
+      timezone: Europe/Oslo
+  workflow_dispatch:
+    inputs:
+      cfg_type:
+        description: 'Select the configuration type'
+        required: true
+        default: 'standard'
+        type: choice
+        options:
+          - standard
+          - test
+          - custom
+
+jobs:
+  weekly_job:
+    # Label served by the self-hosted runner VM (forgejo-runner config.yml).
+    runs-on: handlelurt
+    # A run against the local 27B model can take many hours. Forgejo's own
+    # limit (ENDLESS_TASK_TIMEOUT, 25h) and the runner's (24h) are set to match.
+    timeout-minutes: 1440
+    # (GitHub's `environment: main-deployment` is dropped: Forgejo has no
+    # deployment environments or environment-scoped secrets. Repo secrets are used.)
+
+    container:
+      # Prebuilt job image (ci/Dockerfile): Python + uv + Node (for JS actions)
+      # + firefox-esr. Pushed to Forgejo's container registry. Bump the tag
+      # whenever ci/Dockerfile changes: the runner never re-pulls a tag it has.
+      image: git.lan.fuhr.no/ask/handlelurt-ci:20261130
+      # --shm-size=2g and --security-opt seccomp=unconfined (needed by
+      # Firefox) are NOT allowed here on Forgejo (only --volume, --tmpfs,
+      # --hostname and --memory are); the runner's config.yml sets them.
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      PYTHONUNBUFFERED: "1"
+      HOME: "/root"
+      MOZ_DISABLE_CONTENT_SANDBOX: "1"
+      cfg_type: ${{ inputs.cfg_type || 'standard' }}
+      DB_URL: ${{ secrets.DB_URL }}
+      FTP_HOST: ${{ secrets.FTP_HOST }}
+      FTP_PASS: ${{ secrets.FTP_PASS }}
+      FTP_REMOTE_BASEDIR: ${{ secrets.FTP_REMOTE_BASEDIR }}
+      FTP_USER: ${{ secrets.FTP_USER }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PASSWORD: ${{ secrets.PASSWORD }}
+      # Local OpenAI-compatible llama-server, read by src/flyer_analysis.py.
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      # Substring that must appear in the served model id or GGUF file name.
+      LLM_EXPECTED_MODEL: "Qwen3.8-27B"
+
+    steps:
+      - name: Check local LLM (llama-server) is up with the expected model
+        run: |
+          set -euo pipefail
+          if [ -z "${LLM_BASE_URL:-}" ]; then
+            echo "::error::Secret LLM_BASE_URL is not set (e.g. http://llm.lan.fuhr.no:8080/v1)."
+            exit 1
+          fi
+          root="${LLM_BASE_URL%/}"; root="${root%/v1}"
+          auth=()
+          if [ -n "${LLM_API_KEY:-}" ]; then auth=(-H "Authorization: Bearer ${LLM_API_KEY}"); fi
+
+          echo "GET $root/health"
+          if ! health=$(curl -fsS -m 15 "${auth[@]}" "$root/health"); then
+            echo "::error::llama-server at $root is unreachable or not ready (GET /health failed). Is the GPU VM up and llama-server running?"
+            exit 1
+          fi
+          echo "health: $health"
+
+          if ! models=$(curl -fsS -m 15 "${auth[@]}" "$root/v1/models"); then
+            echo "::error::GET $root/v1/models failed."
+            exit 1
+          fi
+          ids=$(jq -r '[.data[]?.id] | join(", ")' <<<"$models")
+          if [ -z "$ids" ]; then
+            echo "::error::llama-server reports no loaded model."
+            exit 1
+          fi
+
+          # The model is served under an alias, so also look at the GGUF path
+          # and check that vision (mmproj) is loaded: the flyers are images.
+          props=$(curl -fsS -m 15 "${auth[@]}" "$root/props" || echo '{}')
+          path=$(jq -r '.model_path // ""' <<<"$props")
+          vision=$(jq -r '.modalities.vision // "unknown"' <<<"$props")
+          echo "served model id(s): $ids"
+          echo "model file: ${path:-unknown}"
+          echo "vision: $vision"
+
+          if ! printf '%s\n%s\n' "$ids" "$path" | grep -qiF "$LLM_EXPECTED_MODEL"; then
+            echo "::error::Expected model '$LLM_EXPECTED_MODEL' is not loaded (ids: $ids; file: ${path:-unknown})."
+            exit 1
+          fi
+          if [ "$vision" = "false" ]; then
+            echo "::error::'$LLM_EXPECTED_MODEL' is loaded without vision (mmproj); flyer images can't be analysed."
+            exit 1
+          fi
+          echo "OK: $LLM_EXPECTED_MODEL is loaded and ready."
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv cache
+        uses: actions/cache@v4
+        with:
+          path: /root/.cache/uv
+          key: ${{ runner.os }}-uv-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-uv-
+
+      # firefox-esr and its libraries are preinstalled in the job image
+      # (ci/Dockerfile), so the apt cache + apt-get install steps are gone.
+
+      - name: Debug environment
+        run: |
+          echo "HOME is: $HOME"
+          echo "Whoami: $(whoami)"
+          echo "id: $(id)"
+          echo "Firefox version:"
+          firefox --version || echo "firefox not found on PATH"
+          echo "Contents of \$HOME:"
+          ls -la "$HOME" || echo "cannot list HOME"
+          echo "Selenium cache dir (if it exists):"
+          ls -la "$HOME/.cache/selenium" 2>/dev/null || echo "no selenium cache dir yet"
+          echo "/dev/shm size:"
+          df -h /dev/shm
+
+      - name: Install Python Dependencies & Run Script
+        run: |
+          uv sync --frozen --no-dev
+          echo "Running job with cfg_type=$cfg_type..."
+          # On this branch the code lives in src/ and main.py reads
+          # config.yaml/prompts.txt from the working directory.
+          cd src
+          uv run python main.py
+
+      - name: Debug Selenium cache after run
+        if: always()
+        run: |
+          echo "Selenium cache dir after run:"
+          ls -la "$HOME/.cache/selenium" 2>/dev/null || echo "still no selenium cache dir — Selenium Manager likely never ran or failed silently"
+
+      - name: Save Artifacts
+        if: always()
+        # actions/upload-artifact@v4 doesn't work with Forgejo; the Forgejo
+        # docs say to use v3 or this patched v4 fork.
+        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: extraction-results
+          path: |
+            src/temp_output/results_JSON
+            src/*.log
+            *.log
+          retention-days: 7
