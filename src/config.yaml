@@ -26,6 +26,7 @@ test:
   add_tmp_json: false
   saveFiles: false
   updateWebsite: false
+  model_provider: "openai"
 
 custom:
   test_mode: false
