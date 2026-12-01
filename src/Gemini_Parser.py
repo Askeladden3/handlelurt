@@ -120,7 +120,7 @@ def Gemini_parser(BUTIKKER, AI_models, params):
                         print(f"  API request failed (attempt {attempt + 1}/{max_retries}): {e}")
                         attempt += 1
     
-                    if attempt < max_retries - 1:
+                    if attempt < max_retries:
                         if model.in_high_demand:
                             time.sleep(25)
                         time.sleep(5)

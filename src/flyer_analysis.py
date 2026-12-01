@@ -43,7 +43,10 @@ def openAI_analysis(API_KEY, model, contents, pydantic_model, base_url=None):
         raise RuntimeError("LLM_BASE_URL is not set (e.g. http://llm.lan.fuhr.no:8080/v1)")
     api_key = os.environ.get("LLM_API_KEY") or API_KEY or "none"
     messages=gemini_contents_to_messages(contents)
-    with OpenAI(base_url=base_url, api_key=api_key) as client:
+    # timeout: the SDK default is 10 min, which cut off long thinking runs.
+    # max_retries=0: the SDK would otherwise silently retry twice; the retry
+    # loop in Gemini_Parser handles retries and logs them.
+    with OpenAI(base_url=base_url, api_key=api_key, timeout=1200, max_retries=0) as client:
         response = client.chat.completions.create(
             model=model.id,
             messages=messages,
@@ -56,4 +59,5 @@ def openAI_analysis(API_KEY, model, contents, pydantic_model, base_url=None):
             },
         )
         print(response.choices)
+        print(response.usage)
         return response.choices[0].message.content
