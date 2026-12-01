@@ -1,0 +1,111 @@
+name: LLM benchmark
+
+# Manual only. Downloads one store's flyer, then runs bench/bench_llm.py:
+# the same pages through the local LLM under several settings, to see where
+# the time goes (prefill/images vs thinking vs answer) and what it costs in
+# extracted deals. Results: printed at the end of the log, and as the
+# "llm-benchmark" artifact (summary.md, calls.csv, raw outputs).
+#
+# The runner has capacity 1, so this never runs at the same time as the
+# weekly extraction (it waits in the queue), and the GPU isn't shared.
+
+on:
+  workflow_dispatch:
+    inputs:
+      store:
+        description: 'Store whose flyer to use'
+        required: true
+        default: 'kiwi'
+        type: choice
+        options: [meny, rema-1000, kiwi, extra, bunnpris, coop-prix, joker, coop-mega, coop-marked, obs]
+      pages:
+        description: 'Number of flyer pages (from page 1)'
+        required: true
+        default: '8'
+      presets:
+        description: 'Comma list of: stock, think-low, no-think, no-think-t07'
+        required: true
+        default: 'stock,no-think,think-low'
+      batch_sizes:
+        description: 'Comma list of pages per request'
+        required: true
+        default: '1,4'
+      max_tokens:
+        description: 'Max generated tokens per request (thinking + answer)'
+        required: true
+        default: '24000'
+
+jobs:
+  benchmark:
+    runs-on: handlelurt
+    timeout-minutes: 1440
+    container:
+      image: git.lan.fuhr.no/ask/handlelurt-ci:20261130
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUNBUFFERED: "1"
+      HOME: "/root"
+      MOZ_DISABLE_CONTENT_SANDBOX: "1"
+      # Picking the right flyer among a store's publications uses Gemini
+      # (kundeavis_fetch.fetch_etilbudsavis), as in the weekly run.
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+
+    steps:
+      - name: Check llama-server is up
+        run: |
+          root="${LLM_BASE_URL%/}"; root="${root%/v1}"
+          curl -fsS -m 15 "$root/health" && echo
+          curl -fsS -m 15 "$root/props" | jq '{model_path, n_ctx: .default_generation_settings.n_ctx, vision: .modalities.vision}'
+
+      - uses: actions/checkout@v4
+
+      - name: Set up uv cache
+        uses: actions/cache@v4
+        with:
+          path: /root/.cache/uv
+          key: ${{ runner.os }}-uv-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-uv-
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-dev
+
+      - name: Download the flyer for ${{ inputs.store }}
+        working-directory: src
+        env:
+          STORE: ${{ inputs.store }}
+        run: |
+          uv run python - <<'EOF'
+          import datetime, os
+          from kundeavis_fetch import fetch_etilbudsavis, download_kundeaviser
+          os.makedirs("temp_output/front_pages", exist_ok=True)
+          now = datetime.datetime.now()
+          dato = [now, now.year, now.date().isocalendar()[1]]
+          urls = fetch_etilbudsavis([os.environ["STORE"]], dato)
+          if not urls or not urls.get(os.environ["STORE"]):
+              raise SystemExit("No flyer pages found for " + os.environ["STORE"])
+          download_kundeaviser(dato, urls)
+          EOF
+          ls -la temp_output/bilder
+
+      - name: Run benchmark
+        run: |
+          uv run python bench/bench_llm.py \
+            --images src/temp_output/bilder \
+            --store "${{ inputs.store }}" \
+            --pages "${{ inputs.pages }}" \
+            --presets "${{ inputs.presets }}" \
+            --batch-sizes "${{ inputs.batch_sizes }}" \
+            --max-tokens "${{ inputs.max_tokens }}"
+
+      - name: Save results
+        if: always()
+        uses: https://data.forgejo.org/forgejo/upload-artifact@v4
+        with:
+          name: llm-benchmark
+          path: bench/out
+          retention-days: 30
