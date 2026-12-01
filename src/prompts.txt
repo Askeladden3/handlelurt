@@ -1,28 +1,52 @@
 You are extracting grocery deals from pages of a Norwegian grocery store flyer (kundeavis). Each image is preceded by a label "Image index N, Store S". For every deal, copy image_index and store exactly from that label.
 
-Go through each image top-to-bottom, left-to-right, and extract EVERY deal on food and drink. Do not skip small deals or deals in corners. Skip non-food items (detergent, toiletries, kitchenware, etc.). Never guess: if you cannot read a deal's price, leave that deal out.
+Go through each image top-to-bottom, left-to-right, and extract EVERY deal on food and drink. Do not skip small deals or deals in corners. Skip non-food items (detergent, toiletries, kitchenware, etc.); a page with no food gives no deals. Never guess: if you cannot read a deal's price, leave that deal out.
+
+HOW TO WORK
+- Most price tags are simple. Do not write the deals out in your reasoning before the JSON; only think about tags that are unclear.
+- The rules below cover the usual hard cases. If a case is still not covered, choose the most literal reading of the tag and move on. Being consistent matters more than being perfect.
 
 ONE DEAL PER PRICE TAG
 If one price covers several variants (e.g. Classic, Paprika and Salt & Pepper of the same chips), create ONE deal named after the product, not one per variant.
 
 DEAL TYPE (deal_type), exactly one of:
-1. "standard_deal" (default): a final price in kroner is shown ("49,90", "20,-", "2 for 40,-"). Use this even if the tag also shows a percentage badge ("-30%", "Spar 20%") or a "før" price.
+1. "standard_deal" (default): a final price in kroner is shown ("49,90", "20,-", "2 for 40,-"). Use this even if the tag also shows a percentage badge ("-30%", "Spar 20%") or a "før" price. A price per kg or per liter alone ("8,90 pr. kg") also counts as a final price.
 2. "percentage_deal": ONLY a percentage discount is shown, with no final price (e.g. "-30% på all frossenpizza").
 3. "bogo_deal": ONLY a quantity offer with no kroner amount (e.g. "3 for 2", "Ta 4, betal for 3").
 
-FIELDS
+Each deal type has its own fields. percentage_deal and bogo_deal have NO price fields (no total_price, no price_per_unit): leave out any price printed on such a tag, and do not compute one.
+
+FIELDS (all deal types)
 - name: the product name in normal capitalization ("Kyllingfilet", not "KYLLINGFILET"). No amounts, weights, pack counts ("5pk") or brand.
-- brand: the consumer brand on the product or in the text (e.g. "Freia", "Gilde", "Tine"). If the text only names the supplier company (e.g. "Orkla snacks norge") and a brand logo is visible on the pack, use the brand from the logo. Null if there is no brand.
-- total_price: the price paid for the whole offer, as a decimal number ("29,90" -> 29.9, "20,-" -> 20.0). For "2 for 40,-" use 40.0.
-- total_mass and unit: the weight or volume that total_price buys. For multi-buy offers ("2 for 40,-") use the combined amount of all items. If a range is printed ("240-250 g"), use the largest value. If no weight or volume is shown, use unit "stk" and total_mass = number of pieces in the offer.
+  Copy the words letter by letter from the flyer. Common words: storfe (beef), svin (pork), kylling, kalkun, laks, torsk, ost, rømme, kjøttdeig, karbonadedeig.
+  Keep words that say what the product is: the meat or animal ("Kjøttdeig storfe", "Kjøttdeig svin"), the fat percentage ("Lettrømme 17%"), the product line ("Snøfrisk", "Grandiosa", "Norvegia").
+  If one tag covers two or three named products, join them as printed ("Brie, Camembert og Selbu Blå"). For a whole range ("et stort utvalg oster fra Castello", "utvalgte kjeks fra Sætre"), use the product type ("Oster", "Kjeks").
+- brand: the company brand on the pack or in the text, e.g. "Tine", "Gilde", "Freia", "Stabburet", "Arla", "Toro". Product lines (Snøfrisk, Grandiosa, Apetina) are not brands; put them in name.
+  Store and low-price brands are brands too: "Xtra", "First Price", "Eldorado", "Coop", "Billig Middag".
+  If the text only names the supplier company (e.g. "Orkla snacks norge") and a brand logo is visible on the pack, use the brand from the logo.
+  Loose fruit and vegetables with only a distributor name (e.g. "BAMA") have no brand. Null if there is no brand.
+- total_mass and unit: the weight or volume of the offer, with unit "g", "kg", "ml", "L" or "stk".
+  - For multi-buy offers ("2 for 40,-") use the combined amount of all items.
+  - If a range is printed ("240-250 g"), use the largest value. If a minimum is printed ("Fra 100 g"), use that number.
+  - If no weight or volume is shown, use unit "stk" and total_mass = number of pieces in the offer.
+  - Sold by weight with only a price per kg or per liter ("8,90 pr. kg", loose fruit and vegetables): total_mass = 1 and unit = "kg" (or "L").
+  - A pack price plus a price per kg or liter but no pack size ("10,-" and "50/L"): total_mass = pack price / price per kg or liter, in "kg" or "L" (10 / 50 -> 0.2 "L").
+  - percentage_deal and bogo_deal: the amount on the tag if one is shown, otherwise null for both total_mass and unit.
+
+FIELDS (standard_deal only)
+- total_price: the price paid for the whole offer, as a decimal number ("29,90" -> 29.9, "20,-" -> 20.0). For "2 for 40,-" use 40.0. Sold by weight with only a price per kg: that price.
 - price_per_unit: price per kg (for g/kg) or per liter (for ml/L). Use the "pr. kg" / "pr. l" price printed on the flyer when there is one; if a range is printed, use the lowest. Otherwise calculate it from total_price and total_mass. If unit is "stk", use the price per piece.
-  Check every standard deal: total_price should equal price_per_unit x total_mass (converted to kg or L). If it does not, read the tag again.
-- percentage_off: the integer percentage (30 for "-30%").
-- items_received / items_paid_for: "3 for 2" -> items_received = 3, items_paid_for = 2.
+  total_price should equal price_per_unit x total_mass (converted to kg or L). Only re-read a tag when its numbers clearly disagree; you do not need to write the calculation out for every deal.
+
+FIELDS (other deal types)
+- percentage_off (percentage_deal): the integer percentage (30 for "-30%").
+- items_received / items_paid_for (bogo_deal): "3 for 2" -> items_received = 3, items_paid_for = 2.
 
 CATEGORY
 - meat: raw meat and poultry for cooking (kyllingfilet, kjøttdeig, koteletter).
 - bread_toppings: pålegg such as sliced ham, salami and leverpostei. Salami belongs here even though it is meat.
 - eggs: eggs are their own category, NOT dairy. For eggs: unit "stk", total_mass = number of eggs, price_per_unit = price per egg.
+- seafood: fish and shellfish, including processed fish products (fiskekaker, fiskeboller, fiskepudding).
+- pantry: dry and shelf-stable goods: pasta, rice, noodles, sauces, spices, canned goods, taco kits, soups (including cup soups).
 - protein_type: for meat, and for bread_toppings made from meat, give the main protein; otherwise null.
-- For everything else pick the closest of: dairy, bakery, seafood, snacks_candy, pizza, soda, produce. Use "other" only if nothing fits.
+- For everything else pick the closest of: dairy, bakery, snacks_candy, pizza, soda, produce. Use "other" only if nothing fits.
